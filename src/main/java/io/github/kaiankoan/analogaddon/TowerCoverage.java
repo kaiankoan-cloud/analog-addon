@@ -4,7 +4,6 @@ import com.palm1.analogaudio.api.event.VoiceReceiveEvent;
 import com.palm1.analogaudio.api.event.VoiceTransmitEvent;
 import com.palm1.analogbroadcasting.api.RadioNetworkAPI;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -24,41 +23,83 @@ import net.neoforged.neoforge.event.tick.LevelTickEvent;
 
 @EventBusSubscriber(modid = "analogaddon")
 public class TowerCoverage {
-    private static final double RANGE = 500;
+    // Alcance com 32 camadas, para torres 1x1, 2x2, 3x3 e 4x4
+    private static final int[] MAX_RANGE = {500, 2000, 5000, 10000};
+    private static final int MAX_LAYERS = 32;
     private static final RadioNetworkAPI API = new RadioNetworkAPI();
-    // Copia lida pela thread do voice chat
-    private static final Map<ResourceKey<Level>, Set<BlockPos>> CACHE = new ConcurrentHashMap<>();
+    private static final Map<ResourceKey<Level>, Map<BlockPos, Double>> CACHE = new ConcurrentHashMap<>();
+    // Guarda quem está falando no walkie-talkie
+    private static final ThreadLocal<Player> SPEAKING = new ThreadLocal<>();
 
     public static class Towers extends SavedData {
-        final Set<BlockPos> positions = ConcurrentHashMap.newKeySet();
+        final Map<BlockPos, Double> ranges = new ConcurrentHashMap<>();
 
         static Towers load(CompoundTag tag, HolderLookup.Provider provider) {
             Towers towers = new Towers();
-            for (long value : tag.getLongArray("antennas")) {
-                towers.positions.add(BlockPos.of(value));
+            long[] positions = tag.getLongArray("antennas");
+            long[] saved = tag.getLongArray("ranges");
+            for (int i = 0; i < positions.length; i++) {
+                towers.ranges.put(BlockPos.of(positions[i]), i < saved.length ? (double) saved[i] : 0);
             }
             return towers;
         }
 
         @Override
         public CompoundTag save(CompoundTag tag, HolderLookup.Provider provider) {
-            tag.putLongArray("antennas", positions.stream().mapToLong(BlockPos::asLong).toArray());
+            var entries = ranges.entrySet().stream().toList();
+            tag.putLongArray("antennas", entries.stream().mapToLong(e -> e.getKey().asLong()).toArray());
+            tag.putLongArray("ranges", entries.stream().mapToLong(e -> Math.round(e.getValue())).toArray());
             return tag;
         }
+    }
+
+    private record Tower(int size, int layers, int range) {}
+
+    private static boolean isPart(ServerLevel level, BlockPos pos, int size) {
+        if (level.getBlockState(pos).is(AnalogAddon.TOWER.get())) return true;
+        return size <= 2 && API.isTowerBlock(level, pos);
+    }
+
+    private static boolean fullLayer(ServerLevel level, BlockPos corner, int size) {
+        for (int x = 0; x < size; x++) {
+            for (int z = 0; z < size; z++) {
+                if (!isPart(level, corner.offset(x, 0, z), size)) return false;
+            }
+        }
+        return true;
+    }
+
+    private static Tower measure(ServerLevel level, BlockPos antenna) {
+        Tower best = new Tower(1, 0, 0);
+        for (int size = 1; size <= 4; size++) {
+            for (int ox = 0; ox < size; ox++) {
+                for (int oz = 0; oz < size; oz++) {
+                    int layers = 0;
+                    while (layers < MAX_LAYERS
+                            && fullLayer(level, antenna.offset(-ox, -layers - 1, -oz), size)) {
+                        layers++;
+                    }
+                    int range = MAX_RANGE[size - 1] * layers / MAX_LAYERS;
+                    if (range > best.range()) best = new Tower(size, layers, range);
+                }
+            }
+        }
+        return best;
     }
 
     private static Towers get(ServerLevel level) {
         Towers towers = level.getDataStorage().computeIfAbsent(
                 new SavedData.Factory<>(Towers::new, Towers::load), "analogaddon_towers");
-        CACHE.put(level.dimension(), towers.positions);
+        CACHE.put(level.dimension(), towers.ranges);
         return towers;
     }
 
-    private static boolean register(ServerLevel level, BlockPos pos) {
-        if (!API.isAntennaBlock(level, pos)) return false;
+    private static Tower update(ServerLevel level, BlockPos pos) {
+        Tower tower = measure(level, pos);
         Towers towers = get(level);
-        if (towers.positions.add(pos.immutable())) towers.setDirty();
-        return true;
+        Double old = towers.ranges.put(pos.immutable(), (double) tower.range());
+        if (old == null || old != tower.range()) towers.setDirty();
+        return tower;
     }
 
     @SubscribeEvent
@@ -68,45 +109,80 @@ public class TowerCoverage {
 
     @SubscribeEvent
     public static void onPlace(BlockEvent.EntityPlaceEvent event) {
-        if (event.getLevel() instanceof ServerLevel level) register(level, event.getPos());
+        if (event.getLevel() instanceof ServerLevel level && API.isAntennaBlock(level, event.getPos())) {
+            update(level, event.getPos());
+        }
     }
 
     @SubscribeEvent
     public static void onUse(PlayerInteractEvent.RightClickBlock event) {
-        if (event.getLevel() instanceof ServerLevel level && register(level, event.getPos())) {
-            event.getEntity().displayClientMessage(Component.literal("Antena registrada"), true);
+        if (event.getLevel() instanceof ServerLevel level && API.isAntennaBlock(level, event.getPos())) {
+            Tower t = update(level, event.getPos());
+            event.getEntity().displayClientMessage(Component.literal("Torre " + t.size() + "x" + t.size()
+                    + ", " + t.layers() + " de altura: " + t.range() + " blocos"), true);
         }
     }
 
-    // A cada 5 segundos remove antenas quebradas
     @SubscribeEvent
     public static void onTick(LevelTickEvent.Post event) {
         if (!(event.getLevel() instanceof ServerLevel level) || level.getGameTime() % 100 != 0) return;
         Towers towers = get(level);
-        if (towers.positions.removeIf(p -> level.isLoaded(p) && !API.isAntennaBlock(level, p))) {
-            towers.setDirty();
+        for (BlockPos pos : towers.ranges.keySet()) {
+            if (!level.hasChunksAt(pos.offset(-3, 0, -3), pos.offset(3, 0, 3))) continue;
+            if (API.isAntennaBlock(level, pos)) {
+                update(level, pos);
+            } else {
+                towers.ranges.remove(pos);
+                towers.setDirty();
+            }
         }
     }
 
+    private static boolean inRange(Map.Entry<BlockPos, Double> tower, double x, double z) {
+        double dx = x - tower.getKey().getX();
+        double dz = z - tower.getKey().getZ();
+        return tower.getValue() > 0 && dx * dx + dz * dz <= tower.getValue() * tower.getValue();
+    }
+
     private static boolean covered(Player player) {
-        for (BlockPos p : CACHE.getOrDefault(player.level().dimension(), Set.of())) {
-            double dx = player.getX() - p.getX();
-            double dz = player.getZ() - p.getZ();
-            if (dx * dx + dz * dz <= RANGE * RANGE) return true;
+        for (var tower : CACHE.getOrDefault(player.level().dimension(), Map.of()).entrySet()) {
+            if (inRange(tower, player.getX(), player.getZ())) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameTower(Player speaker, Level level, double x, double z) {
+        if (speaker.level().dimension() != level.dimension()) return false;
+        for (var tower : CACHE.getOrDefault(level.dimension(), Map.of()).entrySet()) {
+            if (inRange(tower, speaker.getX(), speaker.getZ()) && inRange(tower, x, z)) return true;
         }
         return false;
     }
 
     @SubscribeEvent
     public static void onTransmit(VoiceTransmitEvent event) {
-        if (event.isWalkieTalkie() && !covered(event.getPlayer())) event.setCanceled(true);
+        SPEAKING.remove();
+        if (!event.isWalkieTalkie()) return;
+        if (covered(event.getPlayer())) {
+            SPEAKING.set(event.getPlayer());
+        } else {
+            event.setCanceled(true);
+        }
     }
 
     @SubscribeEvent
     public static void onReceive(VoiceReceiveEvent event) {
-        if (event.isWalkieTalkie() && event.getReceivingPlayer() != null
-                && !covered(event.getReceivingPlayer())) {
-            event.setCanceled(true);
+        Player speaker = SPEAKING.get();
+        Player listener = event.getReceivingPlayer();
+        if (event.isWalkieTalkie() && listener != null) {
+            if (speaker == null || !sameTower(speaker, listener.level(), listener.getX(), listener.getZ())) {
+                event.setCanceled(true);
+            }
+        } else if (event.isSpeaker() && speaker != null) {
+            BlockPos pos = event.getSpeakerPos();
+            if (pos != null && !sameTower(speaker, event.getLevel(), pos.getX(), pos.getZ())) {
+                event.setCanceled(true);
+            }
         }
     }
 }
