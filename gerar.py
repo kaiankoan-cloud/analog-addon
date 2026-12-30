@@ -1,51 +1,53 @@
-import json, os
+import json, os, struct, zlib
+
+RES = "src/main/resources/"
 
 def salvar(caminho, dados):
-    caminho = "src/main/resources/" + caminho
+    caminho = RES + caminho
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     with open(caminho, "w", encoding="utf-8") as f:
         json.dump(dados, f, ensure_ascii=False)
 
-def peca(de, ate, giro=None):
-    e = {"from": de, "to": ate,
-         "faces": {l: {"texture": "#t"} for l in ["north", "south", "east", "west", "up", "down"]}}
-    if giro:
-        e["rotation"] = {"origin": giro[0], "axis": giro[1], "angle": giro[2], "rescale": True}
-    return e
+# Desenho do item, 16x16
+DESENHO = [
+    "................",
+    "...........k....",
+    "..........k.....",
+    ".........k......",
+    "........k.......",
+    ".kkkkkkkkkkkkkk.",
+    ".kmmmmmmmmmmmmk.",
+    ".kmgggggggmmmmk.",
+    ".kmmmmmmmmmoomk.",
+    ".kmkmkmkmmmoomk.",
+    ".kmmkmkmkmmmmmk.",
+    ".kmkmkmkmmmrmmk.",
+    ".kmmmmmmmmmmmmk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................",
+]
+CORES = {".": (0, 0, 0, 0), "k": (30, 30, 34, 255), "m": (120, 86, 60, 255),
+         "g": (170, 215, 140, 255), "o": (215, 215, 215, 255), "r": (210, 60, 50, 255)}
 
-pecas = []
-for x in (0, 14):
-    for z in (0, 14):
-        pecas.append(peca([x, 0, z], [x + 2, 16, z + 2]))
-for y in (0, 15):
-    for z in (0, 15):
-        pecas.append(peca([2, y, z], [14, y + 1, z + 1]))
-    for x in (0, 15):
-        pecas.append(peca([x, y, 2], [x + 1, y + 1, 14]))
-for angulo in (45, -45):
-    for z in (0, 15):
-        pecas.append(peca([0, 7, z], [16, 9, z + 1], ([8, 8, z + 0.5], "z", angulo)))
-    for x in (0, 15):
-        pecas.append(peca([x, 7, 0], [x + 1, 9, 16], ([x + 0.5, 8, 8], "x", angulo)))
+def bloco(tipo, dados):
+    return struct.pack(">I", len(dados)) + tipo + dados + struct.pack(">I", zlib.crc32(tipo + dados))
 
-nome = "torre_reforcada"
-base = "assets/analogaddon/"
-salvar(base + "models/block/" + nome + ".json", {
-    "parent": "minecraft:block/block",
-    "textures": {"t": "minecraft:block/iron_block", "particle": "minecraft:block/iron_block"},
-    "elements": pecas})
-salvar(base + "models/item/" + nome + ".json", {"parent": "analogaddon:block/" + nome})
-salvar(base + "blockstates/" + nome + ".json", {"variants": {"": {"model": "analogaddon:block/" + nome}}})
-salvar(base + "lang/pt_br.json", {"block.analogaddon." + nome: "Torre Reforçada"})
-salvar(base + "lang/en_us.json", {"block.analogaddon." + nome: "Reinforced Tower"})
+pixels = b"".join(b"\0" + b"".join(bytes(CORES[c]) for c in linha) for linha in DESENHO)
+png = (b"\x89PNG\r\n\x1a\n" + bloco(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 6, 0, 0, 0))
+       + bloco(b"IDAT", zlib.compress(pixels)) + bloco(b"IEND", b""))
+textura = RES + "assets/analogaddon/textures/item/radio_portatil.png"
+os.makedirs(os.path.dirname(textura), exist_ok=True)
+with open(textura, "wb") as f:
+    f.write(png)
 
-salvar("data/analogaddon/loot_table/blocks/" + nome + ".json", {
-    "type": "minecraft:block",
-    "pools": [{"rolls": 1, "entries": [{"type": "minecraft:item", "name": "analogaddon:" + nome}],
-               "conditions": [{"condition": "minecraft:survives_explosion"}]}]})
-salvar("data/analogaddon/recipe/" + nome + ".json", {
-    "type": "minecraft:crafting_shaped", "category": "building",
-    "pattern": ["ICI", "CIC", "ICI"],
-    "key": {"I": {"item": "minecraft:iron_ingot"}, "C": {"item": "minecraft:copper_ingot"}},
-    "result": {"id": "analogaddon:" + nome, "count": 4}})
-salvar("data/minecraft/tags/block/mineable/pickaxe.json", {"values": ["analogaddon:" + nome]})
+salvar("assets/analogaddon/models/item/radio_portatil.json",
+       {"parent": "minecraft:item/generated", "textures": {"layer0": "analogaddon:item/radio_portatil"}})
+salvar("assets/analogaddon/lang/pt_br.json", {"item.analogaddon.radio_portatil": "Rádio Portátil"})
+salvar("assets/analogaddon/lang/en_us.json", {"item.analogaddon.radio_portatil": "Portable Radio"})
+salvar("data/analogaddon/recipe/radio_portatil.json", {
+    "type": "minecraft:crafting_shaped", "category": "equipment",
+    "pattern": ["  C", "III", "IRI"],
+    "key": {"C": {"item": "minecraft:copper_ingot"}, "I": {"item": "minecraft:iron_ingot"},
+            "R": {"item": "minecraft:redstone"}},
+    "result": {"id": "analogaddon:radio_portatil", "count": 1}})
