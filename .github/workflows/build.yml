@@ -12,6 +12,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+      - run: |
+          curl -fL -o mod.jar https://api.modrinth.com/maven/maven/modrinth/analog-audio/0.2.0-beta.2/analog-audio-0.2.0-beta.2.jar
+          unzip -j mod.jar 'META-INF/jarjar/*.jar' -d libs
       - run: gradle build
       - uses: actions/upload-artifact@v4
         with:
