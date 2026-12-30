@@ -4,5 +4,17 @@ license = "All Rights Reserved"
 
 [[mods]]
 modId = "analogaddon"
-version = "0.1.0"
+version = "0.2.0"
 displayName = "Analog Addon"
+
+[[dependencies.analogaddon]]
+modId = "analogaudio"
+type = "required"
+versionRange = "[0.2.0-beta.2,)"
+ordering = "AFTER"
+
+[[dependencies.analogaddon]]
+modId = "analogbroadcasting"
+type = "required"
+versionRange = "[0.2.0-beta.2,)"
+ordering = "AFTER"
